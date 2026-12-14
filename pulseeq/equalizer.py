@@ -18,11 +18,22 @@ from pulseeq.pulse import (
     find_running_sink,
     get_output_devices,
     switch_output,
+    LIMIT_MIN,
+    LIMIT_MAX,
 )
 from pulseeq.presets import load_preset, save_preset, remove_preset
 from pulseeq.constants import USER_PRESET_DIR
 
 TEMPLATE_PATH = '/com/github/pulseaudio-equalizer-ladspa/Equalizer/ui/Equalizer.ui'
+
+# Grid columns: 0 = output limit, 1 = separator, bands start at BAND_COLUMN.
+BAND_COLUMN = 2
+LIMIT_TOOLTIP = (
+    'Output limit (dBFS): nothing louder than this reaches the speakers, '
+    'however much the bands are boosted. Keep it low (default -3 dB) for '
+    'small or fragile speakers; raise it towards 0 dB for devices that need '
+    'no protection.'
+)
 
 
 
@@ -76,6 +87,8 @@ class Equalizer(Gtk.ApplicationWindow):
         self.labels: dict[int, FrequencyLabel] = {}
         self.scalevalues: dict[int, Gtk.Label] = {}
 
+        self._build_limit_column()
+
         for x in range(self._state.num_ladspa_controls):
             scale = Gtk.Scale(
                 orientation=Gtk.Orientation.VERTICAL,
@@ -98,9 +111,9 @@ class Equalizer(Gtk.ApplicationWindow):
             )
             self.scalevalues[x] = scalevalue
 
-            self.grid.attach(label, x, 0, 1, 1)
-            self.grid.attach(scale, x, 1, 1, 2)
-            self.grid.attach(scalevalue, x, 3, 1, 1)
+            self.grid.attach(label, BAND_COLUMN + x, 0, 1, 1)
+            self.grid.attach(scale, BAND_COLUMN + x, 1, 1, 2)
+            self.grid.attach(scalevalue, BAND_COLUMN + x, 3, 1, 1)
 
         action = Gio.SimpleAction.new('save', None)
         action.set_enabled(False)
@@ -147,6 +160,43 @@ class Equalizer(Gtk.ApplicationWindow):
         self._sync_active_sink()
         self._sync_enabled_state()
         self.show()
+
+    def _build_limit_column(self) -> None:
+        """Leftmost slider: output limiter ceiling, separated from the bands."""
+        self.limit_scale = Gtk.Scale(
+            orientation=Gtk.Orientation.VERTICAL,
+            draw_value=False, inverted=True, digits=1,
+            expand=True, visible=True, tooltip_text=LIMIT_TOOLTIP,
+        )
+        self.limit_scale.set_range(LIMIT_MIN, LIMIT_MAX)
+        self.limit_scale.set_increments(0.5, 1)
+        self.limit_scale.set_size_request(35, 200)
+        self.limit_scale.set_value(self._state.limit)
+        self.limit_scale.connect('value-changed', self._on_limit)
+
+        self.limit_value = Gtk.Label(visible=True, use_markup=True)
+        self._show_limit()
+
+        self.grid.attach(
+            Gtk.Label(visible=True, use_markup=True, tooltip_text=LIMIT_TOOLTIP,
+                      justify=Gtk.Justification.CENTER,
+                      label='<small><b>Limit</b>\n</small>'),
+            0, 0, 1, 1)
+        self.grid.attach(self.limit_scale, 0, 1, 1, 2)
+        self.grid.attach(self.limit_value, 0, 3, 1, 1)
+        self.grid.attach(
+            Gtk.Separator(orientation=Gtk.Orientation.VERTICAL, visible=True,
+                          margin_start=4, margin_end=4),
+            1, 0, 1, 4)
+
+    def _show_limit(self) -> None:
+        self.limit_value.set_markup(f'<small><b>{self._state.limit:g}</b>\ndB</small>')
+
+    def _on_limit(self, widget: Gtk.Scale) -> None:
+        self._state.limit = round(widget.get_value(), 1)
+        self._show_limit()
+        if not self._bulk_update:
+            self._applier.request(self._state)
 
     def _sync_enabled_state(self) -> None:
         """Make the on/off switch match what is actually loaded."""
@@ -225,6 +275,8 @@ class Equalizer(Gtk.ApplicationWindow):
         """Move all sliders to the state values without triggering an apply."""
         self._bulk_update = True
         try:
+            self.limit_scale.set_value(self._state.limit)
+            self._show_limit()
             for i in range(self._state.num_ladspa_controls):
                 self.scales[i].set_value(self._state.ladspa_controls[i])
                 self.labels[i].set_frequency(self._state.ladspa_inputs[i])

@@ -10,6 +10,8 @@ a pause.
 ## Features
 
 - **15-band equalizer** (50 Hz – 20 kHz, −70 to +30 dB per band)
+- **Output limiter (speaker protection)** — on by default at −3 dB, so heavy
+  boosts can't clip or overdrive speakers on any device
 - **Live changes without interrupting playback** on PipeWire
 - **26 built-in presets** (Rock, Classical, Bass Boost, Headphones, …) plus your own
 - **Output device selection** — keeps your HDMI / Bluetooth / USB choice
@@ -67,19 +69,35 @@ Start **PulseAudio Equalizer** from your application menu, or run:
 pulseaudio-equalizer-gtk
 ```
 
+- **Limit** (leftmost slider) — the loudest level that reaches the output,
+  −20 to 0 dB, default −3 dB. Keep it low for small or fragile speakers
+  (laptops, tablets); raise it towards 0 dB for devices that need no protection.
 - **Sliders** — changes are heard immediately while you drag.
 - **Preset box** — pick a preset, or type a new name and save the current curve
   as a user preset (stored in `~/.config/pulse/presets/`).
 - **Switch** in the header bar — turns the equalizer on or off.
 - **Output list** — choose which device the equalizer plays to; the refresh
   button rescans devices and keeps your current choice.
-- **Menu → Reset to defaults** — flattens all bands.
+- **Menu → Reset to defaults** — flattens all bands and sets the limit back to −3 dB.
 - **Menu → Start at login** — enables or disables the login service.
+
+### Output limiter
+
+Audio flows `apps → equalizer → limiter → output device`. The limiter is a
+look-ahead brickwall limiter (`fast_lookahead_limiter` from swh-plugins)
+loaded as a second, internal LADSPA sink (`ladspa_output.limiter`). However
+far the bands are boosted, the signal never goes above the limit, so it can't
+clip into crackling or push a speaker past its range. The limiter sink is never
+listed as an output device, and its level is saved on line 41 of
+`~/.config/pulse/equalizerrc` (older 40-line configs get the default).
+
+An equalizer that an older version loaded without the limiter is reloaded with
+it automatically the next time it is enabled or changed.
 
 ### How live changes work
 
 On PipeWire, the equalizer sink is a filter node whose band gains are
-runtime parameters. The app sets them with `pw-cli set-param`, so the sink is
+runtime parameters (the limit too). The app sets them with `pw-cli set-param`, so the sink is
 never unloaded and playing streams are never moved. Only **switching the
 output device** reloads the equalizer, because the module's output has to
 change.
@@ -95,6 +113,7 @@ pulseaudio-equalizer disable                # unload it and return to the device
 pulseaudio-equalizer toggle                 # enable/disable
 pulseaudio-equalizer status                 # default sink, sinks and loaded modules
 pulseaudio-equalizer set-controls 3,2,1,0,0,0,0,0,0,0,0,0,0,1,2   # 15 gains in dB, live
+pulseaudio-equalizer set-limit -3           # output limit in dB (-20..0), live and saved
 pulseaudio-equalizer update-output <sink>   # move the equalizer to another output
 pulseaudio-equalizer debug                  # server and module information
 ```

@@ -50,6 +50,9 @@ class EqualizerState:
     ladspa_inputs: list[float] = field(default_factory=list)
     clearpreset: int = 1
     presetmatch: str = ''
+    # Output limiter ceiling in dBFS (equalizerrc line 41). Protects speakers on
+    # every device by default; raise towards 0 where no protection is needed.
+    limit: float = -3.0
 
     output_selected: int = 0
     num_profiles: int = 0
@@ -59,6 +62,21 @@ class EqualizerState:
     current_active_sink: Optional[str] = None
 
     rawpresets: list[str] = field(default_factory=list)
+
+
+LIMIT_MIN = -20.0
+LIMIT_MAX = 0.0
+DEFAULT_LIMIT = -3.0
+LIMITER_SINK = 'ladspa_output.limiter'
+
+
+def _parse_limit(raw: str) -> float:
+    """Limit from the config line; default when missing/invalid, clamped to range."""
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_LIMIT
+    return max(LIMIT_MIN, min(LIMIT_MAX, value))
 
 
 def _pactl(args: str, timeout: int = 10) -> subprocess.CompletedProcess:
@@ -95,6 +113,8 @@ def get_settings(state: EqualizerState) -> None:
     state.num_ladspa_controls = int(rawdata[9])
     state.ladspa_controls = [float(v) for v in rawdata[10:10 + state.num_ladspa_controls]]
     state.ladspa_inputs = [float(v) for v in rawdata[10 + state.num_ladspa_controls:10 + state.num_ladspa_controls + state.num_ladspa_controls]]
+    limit_line = 10 + 2 * state.num_ladspa_controls
+    state.limit = _parse_limit(rawdata[limit_line] if len(rawdata) > limit_line else '')
 
     state.rawpresets = rawpresets
     state.clearpreset = 1
@@ -153,13 +173,21 @@ def eq_module_master() -> Optional[str]:
         return None
     if result.returncode != 0:
         return None
+    masters: dict[str, str] = {}
     for line in result.stdout.splitlines():
         parts = line.split('\t')
-        if len(parts) >= 3 and parts[1] == 'module-ladspa-sink' \
-                and f'sink_name={EQ_SINK}' in parts[2]:
-            m = re.search(r'sink_master=(\S+)', parts[2])
-            return m.group(1) if m else ''
-    return None
+        if len(parts) >= 3 and parts[1] == 'module-ladspa-sink':
+            name = re.search(r'sink_name=(\S+)', parts[2])
+            master = re.search(r'sink_master=(\S+)', parts[2])
+            if name:
+                masters[name.group(1)] = master.group(1) if master else ''
+    if EQ_SINK not in masters:
+        return None
+    master = masters[EQ_SINK]
+    # The EQ feeds the output limiter; report the limiter's real output.
+    if master == LIMITER_SINK:
+        return masters.get(LIMITER_SINK, '')
+    return master
 
 
 def save_config(state: EqualizerState) -> None:
@@ -171,6 +199,7 @@ def save_config(state: EqualizerState) -> None:
         *map(str, state.ranges), str(state.num_ladspa_controls),
         *(str(v) for v in state.ladspa_controls),
         *(str(v) for v in state.ladspa_inputs),
+        f'{_parse_limit(str(state.limit)):.1f}',
     ]
     # Atomic replace: the CLI reads this file while we may be writing it.
     tmp = CONFIG_FILE.with_name(CONFIG_FILE.name + '.tmp')
