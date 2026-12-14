@@ -6,7 +6,7 @@ pkgdesc="PulseAudio/PipeWire equalizer using LADSPA plugins"
 arch=('x86_64' 'aarch64')
 url="https://github.com/marufmoinuddin/pulseaudio-equalizer-ladspa-fedora"
 license=('GPL')
-depends=('libpulse' 'ladspa' 'gtk3' 'glib2' 'python3' 'swh-plugins')
+depends=('libpulse' 'ladspa' 'gtk3' 'glib2' 'python3' 'python-gobject' 'swh-plugins' 'pipewire')
 optdepends=('pipewire-pulse: PulseAudio server compatibility layer (recommended)'
             'pulseaudio: Native PulseAudio server')
 provides=('pulseaudio-equalizer-ladspa')

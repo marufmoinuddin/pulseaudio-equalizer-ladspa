@@ -7,8 +7,15 @@ from pulseeq.constants import USER_PRESET_DIR, SYSTEM_PRESET_DIR
 from pulseeq.pulse import EqualizerState, MBEQ_PLUGIN
 
 
+def _valid_name(name: str) -> bool:
+    return bool(name) and '/' not in name and '\\' not in name \
+        and '\0' not in name and not name.startswith('.')
+
+
 def preset_path(name: str) -> Optional[Path]:
     """Return the path to a preset file, checking user dir first, then system dir."""
+    if not _valid_name(name):
+        return None
     user_path = USER_PRESET_DIR / f'{name}.preset'
     if user_path.is_file():
         return user_path
@@ -39,6 +46,8 @@ def load_preset(name: str, state: EqualizerState) -> bool:
 
 def save_preset(name: str, state: EqualizerState) -> Path:
     """Write a user preset file and return the path."""
+    if not _valid_name(name):
+        raise ValueError(f'Invalid preset name: {name!r}')
     path = USER_PRESET_DIR / f'{name}.preset'
     data = [
         str(state.ladspa_filename), str(state.ladspa_name),
@@ -53,5 +62,7 @@ def save_preset(name: str, state: EqualizerState) -> Path:
 
 def remove_preset(name: str) -> None:
     """Remove a user preset file."""
+    if not _valid_name(name):
+        return
     path = USER_PRESET_DIR / f'{name}.preset'
     path.unlink(missing_ok=True)

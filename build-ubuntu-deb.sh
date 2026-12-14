@@ -221,6 +221,7 @@ Depends: \${misc:Depends},
          python3-gi,
          gir1.2-gtk-3.0,
          swh-plugins,
+         pipewire-bin,
          pipewire-pulse | pulseaudio
 Provides: ${PACKAGE_NAME}-pipewire
 Conflicts: ${PACKAGE_NAME}-pipewire

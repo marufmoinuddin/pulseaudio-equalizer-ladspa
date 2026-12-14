@@ -3,7 +3,8 @@ rpmbuild/
 *.rpm
 *.src.rpm
 pkg/
-pulseaudio-equalizer-ladspa*/
+/src/
+/pulseaudio-equalizer-ladspa/
 *.tar.zst
 
 # Python
@@ -15,7 +16,6 @@ __pycache__/
 build/
 builddir/
 *-build/
-dist/
 
 # Temp / backup
 *~

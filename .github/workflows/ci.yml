@@ -43,25 +43,16 @@ jobs:
     steps:
     - uses: actions/checkout@v4
 
-    - uses: ./.github/actions/setup-build
-
-    - name: Download source tarball
+    - name: Install build dependencies
       run: |
-        VERSION=$(rpmspec --query --queryformat '%{VERSION}\n' pulseaudio-equalizer-ladspa.spec)
-        cd /github/home/rpmbuild/SOURCES/
-        wget "https://github.com/pulseaudio-equalizer-ladspa/equalizer/archive/v${VERSION}.tar.gz" \
-             -O "pulseaudio-equalizer-ladspa-${VERSION}.tar.gz"
+        dnf install -y meson ninja-build gcc glib2-devel gtk3-devel python3-devel
 
-    - name: Build RPM (no install)
+    - name: Build and install into a staging dir
       run: |
-        cp pulseaudio-equalizer-ladspa.spec /github/home/rpmbuild/SPECS/
-        dnf builddep -y /github/home/rpmbuild/SPECS/pulseaudio-equalizer-ladspa.spec
-        cd /github/home/rpmbuild/SPECS/
-        rpmbuild -bb pulseaudio-equalizer-ladspa.spec
-
-    - name: Quick package verification
-      run: |
-        find /github/home/rpmbuild -name "*.rpm" -exec ls -lh {} \;
+        meson setup build --prefix=/usr
+        ninja -C build
+        DESTDIR=/tmp/stage ninja -C build install
+        test -x /tmp/stage/usr/bin/pulseaudio-equalizer
 
   lint-python:
     runs-on: ubuntu-latest

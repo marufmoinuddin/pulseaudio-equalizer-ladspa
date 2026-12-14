@@ -24,6 +24,7 @@ Requires:       glib2
 Requires:       gtk3
 Requires:       ladspa-swh-plugins
 Requires:       pipewire-pulseaudio
+Requires:       pipewire-utils
 Requires:       python3
 Requires:       python3-gobject
 Requires:       systemd

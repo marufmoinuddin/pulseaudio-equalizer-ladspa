@@ -12,7 +12,9 @@ from pulseeq.pulse import (
     EqualizerState,
     get_settings,
     initialize_current_output,
-    apply_settings,
+    AsyncApplier,
+    save_config,
+    find_running_sink,
     get_output_devices,
     switch_output,
 )
@@ -58,6 +60,8 @@ class Equalizer(Gtk.ApplicationWindow):
 
         self._state = state
         self.apply_event_source: int | None = None
+        self._applier = AsyncApplier()
+        self._bulk_update = False
         super().__init__(**kwargs)
 
         self.presetsbox.connect('changed', self.on_presetsbox)
@@ -131,26 +135,10 @@ class Equalizer(Gtk.ApplicationWindow):
                         selected_index = i
                         break
                 else:
-                    import subprocess
-                    try:
-                        result = subprocess.run(
-                            "pactl list sinks short | grep -v ladspa",
-                            shell=True, capture_output=True, text=True, timeout=10,
-                        )
-                        if result.returncode == 0:
-                            for line in result.stdout.strip().split('\n'):
-                                if 'RUNNING' in line:
-                                    parts = line.split('\t')
-                                    if len(parts) >= 2:
-                                        running_sink = parts[1]
-                                        for i, sink_name in enumerate(self._state.profile_sinks):
-                                            if sink_name == running_sink:
-                                                selected_index = i
-                                                self._state.last_selected_sink = running_sink
-                                                break
-                                        break
-                    except Exception as e:
-                        print(f"Warning: Error selecting running device: {e}")
+                    running = find_running_sink(self._state.profile_sinks)
+                    if running:
+                        selected_index = self._state.profile_sinks.index(running)
+                        self._state.last_selected_sink = running
 
             self.outputbox.set_active(selected_index)
 
@@ -161,7 +149,7 @@ class Equalizer(Gtk.ApplicationWindow):
 
     def _on_scale(self, widget: Gtk.Scale, index: int) -> None:
         self._state.ladspa_controls[index] = round(widget.get_value(), 1)
-        if self._state.clearpreset == 1:
+        if self._state.clearpreset == 1 and not self._bulk_update:
             self._state.preset = ''
             self.presetsbox.get_child().set_text('')
 
@@ -169,15 +157,23 @@ class Equalizer(Gtk.ApplicationWindow):
             f'<small>{self._state.ladspa_controls[index]:g}\ndB</small>'
         )
 
+        if self._bulk_update:
+            return
+
         if self.apply_event_source is not None:
             GLib.source_remove(self.apply_event_source)
 
-        self.apply_event_source = GLib.timeout_add(500, self._on_apply_event)
+        self.apply_event_source = GLib.timeout_add(60, self._on_apply_event)
 
     def _on_apply_event(self) -> bool:
-        apply_settings(self._state)
         self.apply_event_source = None
+        self._applier.request(self._state)
         return False
+
+    def _cancel_pending_apply(self) -> None:
+        if self.apply_event_source is not None:
+            GLib.source_remove(self.apply_event_source)
+            self.apply_event_source = None
 
     def on_presetsbox(self, widget: Gtk.ComboBoxText) -> None:
         preset = self.presetsbox.get_child().get_text()
@@ -196,17 +192,13 @@ class Equalizer(Gtk.ApplicationWindow):
                 self.lookup_action('remove').set_enabled(True)
 
             self._state.clearpreset = ''
-            for i in range(self._state.num_ladspa_controls):
-                self.scales[i].set_value(self._state.ladspa_controls[i])
-                self.labels[i].set_frequency(self._state.ladspa_inputs[i])
-                self.scalevalues[i].set_markup(
-                    f'<small>{self._state.ladspa_controls[i]:g}\ndB</small>'
-                )
+            self._set_scales_from_state()
 
             self._state.preset = preset
             self._state.clearpreset = 1
             self.presetsbox.get_child().set_text(preset)
-            apply_settings(self._state)
+            self._cancel_pending_apply()
+            self._applier.request(self._state)
             self.lookup_action('save').set_enabled(False)
         else:
             self.lookup_action('save').set_enabled(preset != '')
@@ -236,11 +228,20 @@ class Equalizer(Gtk.ApplicationWindow):
             self.lookup_action('eqenabled').set_state(
                 GLib.Variant('b', self._state.status)
             )
+            self._set_scales_from_state()
+
+    def _set_scales_from_state(self) -> None:
+        """Move all sliders to the state values without triggering an apply."""
+        self._bulk_update = True
+        try:
             for i in range(self._state.num_ladspa_controls):
                 self.scales[i].set_value(self._state.ladspa_controls[i])
+                self.labels[i].set_frequency(self._state.ladspa_inputs[i])
                 self.scalevalues[i].set_markup(
                     f'<small>{self._state.ladspa_controls[i]:g}\ndB</small>'
                 )
+        finally:
+            self._bulk_update = False
 
     def on_refresh_outputs(self, widget: Gtk.Widget) -> None:
         current_index = self.outputbox.get_active()
@@ -277,26 +278,10 @@ class Equalizer(Gtk.ApplicationWindow):
 
             # Last resort: find RUNNING device
             if selected_index == 0:
-                import subprocess
-                try:
-                    result = subprocess.run(
-                        "pactl list sinks short | grep -v ladspa",
-                        shell=True, capture_output=True, text=True, timeout=10,
-                    )
-                    if result.returncode == 0:
-                        for line in result.stdout.strip().split('\n'):
-                            if 'RUNNING' in line:
-                                parts = line.split('\t')
-                                if len(parts) >= 2:
-                                    running_sink = parts[1]
-                                    for i, sink_name in enumerate(self._state.profile_sinks):
-                                        if sink_name == running_sink:
-                                            selected_index = i
-                                            self._state.last_selected_sink = running_sink
-                                            break
-                                    break
-                except Exception as e:
-                    print(f"Warning: Error finding running device during refresh: {e}")
+                running = find_running_sink(self._state.profile_sinks)
+                if running:
+                    selected_index = self._state.profile_sinks.index(running)
+                    self._state.last_selected_sink = running
 
             self.outputbox.set_active(selected_index)
 
@@ -333,13 +318,9 @@ class Equalizer(Gtk.ApplicationWindow):
         Gio.Application.get_default().lookup_action('keepsettings').set_state(
             GLib.Variant('b', self._state.persistence)
         )
+        self._cancel_pending_apply()
         self.presetsbox.get_child().set_text(self._state.preset)
-        for i in range(self._state.num_ladspa_controls):
-            self.scales[i].set_value(self._state.ladspa_controls[i])
-            self.labels[i].set_frequency(self._state.ladspa_inputs[i])
-            self.scalevalues[i].set_markup(
-                f'<small>{self._state.ladspa_controls[i]:g}\ndB</small>'
-            )
+        self._set_scales_from_state()
 
     def _on_savepreset(self, action: Gio.SimpleAction, param: object) -> None:
         preset = self.presetsbox.get_child().get_text()
@@ -347,10 +328,14 @@ class Equalizer(Gtk.ApplicationWindow):
             print('Invalid preset name')
             return
 
-        save_preset(preset, self._state)
+        try:
+            save_preset(preset, self._state)
+        except ValueError as e:
+            print(e)
+            return
 
         self.presetsbox.remove_all()
-        apply_settings(self._state)
+        save_config(self._state)
         get_settings(self._state)
 
         for p in self._state.rawpresets:
@@ -361,7 +346,8 @@ class Equalizer(Gtk.ApplicationWindow):
 
     def _on_eqenabled(self, action: Gio.SimpleAction, state: GLib.Variant) -> None:
         self._state.status = int(state.get_boolean())
-        apply_settings(self._state)
+        self._cancel_pending_apply()
+        self._applier.request(self._state)
         action.set_state(state)
 
     def _on_removepreset(self, action: Gio.SimpleAction, param: object) -> None:
@@ -375,7 +361,7 @@ class Equalizer(Gtk.ApplicationWindow):
             self.presetsbox.append_text(p)
 
         self._state.preset = ''
-        apply_settings(self._state)
+        save_config(self._state)
         action.set_enabled(False)
 
 
@@ -420,7 +406,7 @@ class Application(Gtk.Application):
 
     def _on_keepsettings(self, action: Gio.SimpleAction, state: GLib.Variant) -> None:
         self._state.persistence = int(state.get_boolean())
-        apply_settings(self._state)
+        save_config(self._state)
         action.set_state(state)
 
     @staticmethod

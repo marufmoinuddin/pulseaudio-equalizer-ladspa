@@ -5,8 +5,8 @@ import re
 import shlex
 import subprocess
 import sys
-import time
-from dataclasses import dataclass, field
+import threading
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Optional
 
@@ -144,8 +144,8 @@ def initialize_current_output(state: EqualizerState) -> None:
         state.current_active_sink = None
 
 
-def apply_settings(state: EqualizerState) -> None:
-    """Write settings and apply them; restore the output device afterwards."""
+def save_config(state: EqualizerState) -> None:
+    """Write the current state to the equalizer config file without touching audio."""
     data = [
         str(state.ladspa_filename), str(state.ladspa_name),
         str(state.ladspa_label), str(state.preamp),
@@ -156,33 +156,77 @@ def apply_settings(state: EqualizerState) -> None:
     ]
     CONFIG_FILE.write_text('\n'.join(data) + '\n')
 
-    if state.status:
-        _run('pulseaudio-equalizer interface.applysettings')
-    else:
-        _run('pulseaudio-equalizer disable')
+
+def apply_settings(state: EqualizerState) -> None:
+    """Save settings and apply them. Gain changes on a running equalizer are
+    sent live, so playback is not interrupted."""
+    save_config(state)
 
     if not state.status:
+        _run('pulseaudio-equalizer disable')
         return
 
+    cmd = 'pulseaudio-equalizer interface.applysettings'
     if state.last_selected_sink and state.last_selected_sink != 'default':
-        print(f'Restoring output to: {state.last_selected_sink}')
-        try:
-            time.sleep(0.5)
-            result = _run(
-                f"pulseaudio-equalizer update-output {shlex.quote(state.last_selected_sink)}"
-            )
-            if result.returncode == 0:
-                state.current_active_sink = state.last_selected_sink
-                print(f"Successfully restored output to: {state.last_selected_sink}")
-            else:
-                print(f"Warning: Could not restore output device: {result.stderr}")
-                _pactl(f"pactl set-default-sink {shlex.quote(state.last_selected_sink)}")
-                state.current_active_sink = state.last_selected_sink
-                print(f"Fallback: Set default sink to {state.last_selected_sink}")
-        except Exception as e:
-            print(f"Warning: Error restoring output device: {e}")
+        cmd += f' {shlex.quote(state.last_selected_sink)}'
+    result = _run(cmd)
+    if result.returncode == 0:
+        if state.last_selected_sink and state.last_selected_sink != 'default':
+            state.current_active_sink = state.last_selected_sink
     else:
-        print(f"No output device to restore (last_selected_sink = {state.last_selected_sink})")
+        print(f"Warning: applying settings failed: {result.stderr}")
+
+
+class AsyncApplier:
+    """Runs apply_settings on a worker thread, coalescing rapid requests so
+    the UI never blocks on subprocess calls."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pending: Optional[EqualizerState] = None
+        self._running = False
+
+    def request(self, state: EqualizerState) -> None:
+        snapshot = replace(
+            state,
+            ranges=list(state.ranges),
+            ladspa_controls=list(state.ladspa_controls),
+            ladspa_inputs=list(state.ladspa_inputs),
+        )
+        with self._lock:
+            self._pending = snapshot
+            if self._running:
+                return
+            self._running = True
+        threading.Thread(target=self._work, daemon=True).start()
+
+    def _work(self) -> None:
+        while True:
+            with self._lock:
+                snapshot, self._pending = self._pending, None
+                if snapshot is None:
+                    self._running = False
+                    return
+            try:
+                apply_settings(snapshot)
+            except Exception as e:
+                print(f"Error applying settings: {e}")
+
+
+def find_running_sink(sinks: list[str]) -> Optional[str]:
+    """Return the first RUNNING non-LADSPA sink that is in *sinks*."""
+    try:
+        result = _run("pactl list sinks short | grep -v ladspa")
+    except Exception as e:
+        print(f"Warning: Error finding running device: {e}")
+        return None
+    if result.returncode != 0:
+        return None
+    for line in result.stdout.strip().split('\n'):
+        parts = line.split('\t')
+        if 'RUNNING' in line and len(parts) >= 2:
+            return parts[1] if parts[1] in sinks else None
+    return None
 
 
 def get_output_devices(state: EqualizerState) -> None:

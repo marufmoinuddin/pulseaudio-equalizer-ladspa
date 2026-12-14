@@ -61,6 +61,55 @@ read_controls_from_config() {
     echo "$out"
 }
 
+FLAT_CONTROLS="0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0"
+
+# Saved controls, or a flat curve when the config is missing/incomplete.
+saved_controls() {
+    local c
+    c=$(read_controls_from_config) || true
+    case "$c" in
+        ""|*,,*|,*|*,) echo "$FLAT_CONTROLS" ;;
+        *) echo "$c" ;;
+    esac
+}
+
+module_id() {
+    pactl list modules short | awk -v s="$MBEQ_SINK" '$2=="module-ladspa-sink" && index($0, s) {print $1; exit}'
+}
+
+module_master() {
+    pactl list modules short | awk -v id="$1" '$1==id' | grep -o 'sink_master=[^[:space:]]*' | head -1 | cut -d= -f2
+}
+
+# Change the band gains of the running filter node in place: no module
+# reload, so playback is never interrupted. Returns non-zero if the node or
+# pw-cli/pw-dump are unavailable, so callers can fall back to a reload.
+live_set_controls() {
+    command -v pw-cli >/dev/null 2>&1 && command -v pw-dump >/dev/null 2>&1 || return 1
+    pw-dump 2>/dev/null | python3 -c '
+import json, subprocess, sys
+sink, controls = sys.argv[1], [float(v) for v in sys.argv[2].split(",")]
+try:
+    objs = json.load(sys.stdin)
+except ValueError:
+    sys.exit(1)
+for o in objs:
+    if o.get("type") != "PipeWire:Interface:Node":
+        continue
+    if o["info"]["props"].get("node.name") != sink:
+        continue
+    for prop in o["info"].get("params", {}).get("Props", []):
+        params = prop.get("params", [])
+        names = params[0::2]
+        if len(names) == len(controls) and "channelmix.disable" not in names:
+            pod = " ".join("\"%s\" %r" % (n, v) for n, v in zip(names, controls))
+            r = subprocess.run(["pw-cli", "set-param", str(o["id"]), "Props",
+                                "{ params = [ %s ] }" % pod], capture_output=True)
+            sys.exit(r.returncode)
+sys.exit(1)
+' "$MBEQ_SINK" "$1"
+}
+
 reload_ladspa() {
     local master="$1" controls="$2"
     pactl load-module module-ladspa-sink \
@@ -88,7 +137,7 @@ case "${1:-}" in
             echo "No available output sink found" >&2
             exit 1
         fi
-        if ! reload_ladspa "$MASTER_SINK" "-3.0,2.0,1.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,1.0,2.0"; then
+        if ! reload_ladspa "$MASTER_SINK" "$(saved_controls)"; then
             echo "Failed to load LADSPA module, leaving default sink unchanged" >&2
             exit 1
         fi
@@ -98,11 +147,12 @@ case "${1:-}" in
 
     "disable")
         echo "Disabling LADSPA equalizer..."
-        MODULE_ID=$(pactl list modules short | grep "module-ladspa-sink" | grep "$MBEQ_LABEL" | head -1 | cut -f1) || true
+        MODULE_ID=$(module_id) || true
         if [ -n "$MODULE_ID" ]; then
+            DEFAULT_SINK=$(module_master "$MODULE_ID") || true
             pactl unload-module "$MODULE_ID"
             sleep 0.3
-            DEFAULT_SINK=$(pactl list sinks short | grep -v ladspa | head -1 | cut -f2) || true
+            [ -z "$DEFAULT_SINK" ] && DEFAULT_SINK=$(pactl list sinks short | grep -v ladspa | head -1 | cut -f2) || true
             [ -n "$DEFAULT_SINK" ] && pactl set-default-sink "$DEFAULT_SINK"
             echo "LADSPA equalizer disabled"
         else
@@ -223,21 +273,25 @@ case "${1:-}" in
         ;;
 
     "interface.applysettings")
-        CURRENT_CONTROLS=$(read_controls_from_config) || true
-        [ -z "$CURRENT_CONTROLS" ] && CURRENT_CONTROLS="0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0"
+        CURRENT_CONTROLS=$(saved_controls)
+        TARGET_SINK="${2:-}"
 
-        MODULE_ID=$(pactl list modules short | grep "module-ladspa-sink" | grep "$MBEQ_SINK" | head -1 | cut -f1) || true
+        MODULE_ID=$(module_id) || true
         if [ -n "$MODULE_ID" ]; then
-            CURRENT_MASTER=$(pactl list modules \
-                | grep -A 10 "^Module #${MODULE_ID}" \
-                | grep "sink_master=" \
-                | sed 's/.*sink_master=\([^ ]*\).*/\1/')
-            echo "Preserving current output device: $CURRENT_MASTER"
+            CURRENT_MASTER=$(module_master "$MODULE_ID") || true
+            if [ -z "$TARGET_SINK" ] || [ "$TARGET_SINK" = "$CURRENT_MASTER" ]; then
+                if live_set_controls "$CURRENT_CONTROLS"; then
+                    echo "Applied settings live (no reload)"
+                    exit 0
+                fi
+                echo "Live update unavailable, reloading module"
+            fi
+            MASTER_SINK="${TARGET_SINK:-$CURRENT_MASTER}"
             pactl unload-module "$MODULE_ID"
             sleep 0.3
-            MASTER_SINK="$CURRENT_MASTER"
         else
-            MASTER_SINK=$(pactl list sinks short | grep -v ladspa | head -1 | cut -f2) || true
+            MASTER_SINK="$TARGET_SINK"
+            [ -z "$MASTER_SINK" ] && MASTER_SINK=$(pactl list sinks short | grep -v ladspa | head -1 | cut -f2) || true
             echo "No existing module found, using: ${MASTER_SINK:-<none>}"
         fi
 
@@ -254,26 +308,27 @@ case "${1:-}" in
         echo "Applied settings to output device: $MASTER_SINK"
         ;;
 
+    "set-controls")
+        # Live update from the command line: set-controls g1,g2,...,g15
+        if [ -z "${2:-}" ]; then
+            echo "Usage: $0 set-controls g1,...,g15" >&2
+            exit 1
+        fi
+        if ! live_set_controls "$2"; then
+            echo "Could not update the running equalizer (is it enabled?)" >&2
+            exit 1
+        fi
+        echo "Controls updated live"
+        ;;
+
     "interface.resetsettings")
         echo "Resetting LADSPA equalizer to flat..."
-        MODULE_ID=$(pactl list modules short | grep "module-ladspa-sink" | grep "$MBEQ_SINK" | head -1 | cut -f1) || true
+        if [ -f "$CONFIG_NAME" ]; then
+            sed -i -e '11,25s/.*/0.0/' -e '5s/.*//' "$CONFIG_NAME"
+        fi
+        MODULE_ID=$(module_id) || true
         if [ -n "$MODULE_ID" ]; then
-            CURRENT_MASTER=$(pactl list modules \
-                | grep -A 10 "^Module #${MODULE_ID}" \
-                | grep "sink_master=" \
-                | sed 's/.*sink_master=\([^ ]*\).*/\1/') || true
-            [ -z "$CURRENT_MASTER" ] && CURRENT_MASTER=$(pactl list sinks short | grep -v ladspa | head -1 | cut -f2) || true
-            pactl unload-module "$MODULE_ID"
-            sleep 0.3
-            if [ -z "${CURRENT_MASTER:-}" ]; then
-                echo "No available output sink found for reset" >&2
-                exit 1
-            fi
-            if ! reload_ladspa "$CURRENT_MASTER" "0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0"; then
-                echo "Failed to reload module during reset" >&2
-                exit 1
-            fi
-            pactl set-default-sink "$MBEQ_SINK"
+            live_set_controls "$FLAT_CONTROLS" || "$0" interface.applysettings
         fi
         echo "Reset complete"
         ;;
@@ -293,14 +348,18 @@ case "${1:-}" in
             exit 1
         fi
 
-        MODULE_ID=$(pactl list modules short | grep "module-ladspa-sink" | grep "$MBEQ_LABEL" | head -1 | cut -f1) || true
+        MODULE_ID=$(module_id) || true
         if [ -z "$MODULE_ID" ]; then
             echo "Equalizer is not currently enabled"
             exit 0
         fi
 
-        CURRENT_CONTROLS=$(read_controls_from_config) || true
-        [ -z "$CURRENT_CONTROLS" ] && CURRENT_CONTROLS="-3.0,2.0,1.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,1.0,2.0"
+        if [ "$(module_master "$MODULE_ID")" = "$NEW_MASTER_SINK" ]; then
+            echo "Equalizer already on $NEW_MASTER_SINK, nothing to do"
+            exit 0
+        fi
+
+        CURRENT_CONTROLS=$(saved_controls)
 
         echo "Unloading current equalizer module..."
         pactl unload-module "$MODULE_ID"
@@ -318,13 +377,14 @@ case "${1:-}" in
     *)
         echo "PipeWire-Compatible PulseAudio Equalizer"
         echo ""
-        echo "Usage: $0 {enable|disable|toggle|status|debug|update-output [sink]}"
+        echo "Usage: $0 {enable|disable|toggle|status|debug|set-controls|update-output [sink]}"
         echo ""
         echo "  enable              Load LADSPA equalizer"
         echo "  disable             Unload LADSPA equalizer"
         echo "  toggle              Toggle equalizer on/off"
         echo "  status              Show current status"
         echo "  debug               Show debug information"
+        echo "  set-controls g1..g15 Change band gains live, without interrupting audio"
         echo "  update-output [sink] Update equalizer output device"
         ;;
 esac
