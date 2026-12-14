@@ -56,6 +56,9 @@ pulseaudio-equalizer-autostart disable
 pulseaudio-equalizer-autostart status
 ```
 
+The **Start at login** item in the GUI menu toggles the same setting. It
+never stops or reloads the running equalizer.
+
 When auto-start is enabled, the LADSPA equalizer will:
 - Automatically load when you log in
 - Be set as the default audio sink
@@ -69,6 +72,7 @@ When auto-start is enabled, the LADSPA equalizer will:
 - `glib2` - GLib library
 - `gtk3` - GTK3 GUI toolkit
 - `pipewire-pulseaudio` - PipeWire with PulseAudio compatibility
+- `pipewire-utils` - `pw-cli`/`pw-dump`, used to change EQ gains live
 - `python3` - Python 3 interpreter
 - `python3-gobject` - Python GObject bindings
 - `ladspa-swh-plugins` - SWH LADSPA plugins collection
@@ -77,6 +81,19 @@ When auto-start is enabled, the LADSPA equalizer will:
 - `meson >= 0.63.0` - Build system
 - `ninja-build` - Ninja build tool
 - `python3-devel` - Python development headers
+
+## 🎚️ Live EQ changes
+
+Moving a slider, loading a preset or resetting changes the band gains of the
+running PipeWire filter node in place, so playback is never paused. From the
+command line:
+
+```bash
+pulseaudio-equalizer set-controls 3,2,1,0,0,0,0,0,0,0,0,0,0,1,2   # 15 gains in dB
+```
+
+Only switching the output device reloads the equalizer. On a native
+PulseAudio server (no `pw-cli`) every change falls back to a module reload.
 
 ## ✨ Recent Improvements (v2.8.1)
 

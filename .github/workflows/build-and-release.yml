@@ -74,16 +74,15 @@ jobs:
         name: rpm-packages-${{ needs.build-rpm.outputs.version }}
         path: rpms/
 
-    - name: Install runtime dependencies
+    - name: Install RPM with its dependencies
       run: |
-        dnf update -y
-        dnf install -y ruby glib2 gtk3 python3 python3-gobject ladspa-swh-plugins
+        dnf install -y ./rpms/*.noarch.rpm
 
     - name: Test RPM installation
       run: |
-        rpm -i rpms/*.noarch.rpm
         rpm -ql pulseaudio-equalizer-ladspa
-        python3 -c "import sys; sys.path.insert(0, '/usr/lib/python3*/site-packages'); import pulseeq.pulse; print('Python module OK')"
+        python3 -c "import pulseeq.pulse; print('Python module OK')"
+        bash -n /usr/bin/pulseaudio-equalizer
 
   create-release:
     needs: [build-rpm, test-rpm]

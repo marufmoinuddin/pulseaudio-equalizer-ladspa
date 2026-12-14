@@ -47,29 +47,20 @@ CONFIG_NAME="$CONFIG_DIR/equalizerrc"
 # Helpers
 # ---------------------------------------------------------------
 read_controls_from_config() {
-    [ ! -f "$CONFIG_NAME" ] && return 0
-    local line_num=11 i value out=""
-    for i in $(seq 1 15); do
-        value=$(sed -n "${line_num}p" "$CONFIG_NAME" 2>/dev/null) || true
-        if [ -z "$out" ]; then
-            out="$value"
-        else
-            out="$out,$value"
-        fi
-        line_num=$((line_num + 1))
-    done
-    echo "$out"
+    [ -f "$CONFIG_NAME" ] || return 0
+    sed -n '11,25p' "$CONFIG_NAME" | paste -sd, -
 }
 
 FLAT_CONTROLS="0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0"
 
 # Saved controls, or a flat curve when the config is missing/incomplete.
 saved_controls() {
-    local c
+    local c fields
     c=$(read_controls_from_config) || true
+    IFS=, read -ra fields <<< "$c"
     case "$c" in
         ""|*,,*|,*|*,) echo "$FLAT_CONTROLS" ;;
-        *) echo "$c" ;;
+        *) if [ "${#fields[@]}" -eq 15 ]; then echo "$c"; else echo "$FLAT_CONTROLS"; fi ;;
     esac
 }
 
@@ -126,6 +117,11 @@ reload_ladspa() {
 case "${1:-}" in
     "enable")
         echo "Enabling LADSPA equalizer with PipeWire..."
+        if [ -n "$(module_id)" ]; then
+            pactl set-default-sink "$MBEQ_SINK"
+            echo "LADSPA equalizer already enabled"
+            exit 0
+        fi
         CURRENT_DEFAULT=$(pactl get-default-sink 2>/dev/null) || true
         if echo "$CURRENT_DEFAULT" | grep -q "ladspa_output"; then
             MASTER_SINK=$(pactl list sinks short | grep -v ladspa | head -1 | cut -f2) || true
@@ -260,7 +256,7 @@ case "${1:-}" in
 
         FREQ_OUT=""
         line_num=26
-        for i in $(seq 1 15); do
+        for _ in $(seq 1 15); do
             value=$(sed -n "${line_num}p" "$CONFIG_NAME" 2>/dev/null || true)
             if [ -z "$FREQ_OUT" ]; then
                 FREQ_OUT="$value"
@@ -276,17 +272,17 @@ case "${1:-}" in
         CURRENT_CONTROLS=$(saved_controls)
         TARGET_SINK="${2:-}"
 
+        # TARGET_SINK is only used when the equalizer is not loaded yet;
+        # switching the output of a loaded equalizer is update-output's job.
         MODULE_ID=$(module_id) || true
         if [ -n "$MODULE_ID" ]; then
-            CURRENT_MASTER=$(module_master "$MODULE_ID") || true
-            if [ -z "$TARGET_SINK" ] || [ "$TARGET_SINK" = "$CURRENT_MASTER" ]; then
-                if live_set_controls "$CURRENT_CONTROLS"; then
-                    echo "Applied settings live (no reload)"
-                    exit 0
-                fi
-                echo "Live update unavailable, reloading module"
+            if live_set_controls "$CURRENT_CONTROLS"; then
+                echo "Applied settings live (no reload)"
+                exit 0
             fi
-            MASTER_SINK="${TARGET_SINK:-$CURRENT_MASTER}"
+            echo "Live update unavailable, reloading module"
+            MASTER_SINK=$(module_master "$MODULE_ID") || true
+            [ -z "$MASTER_SINK" ] && MASTER_SINK="$TARGET_SINK"
             pactl unload-module "$MODULE_ID"
             sleep 0.3
         else

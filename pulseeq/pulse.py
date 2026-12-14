@@ -7,10 +7,13 @@ import subprocess
 import sys
 import threading
 from dataclasses import dataclass, field, replace
-from pathlib import Path
 from typing import Optional
 
 from pulseeq.constants import CONFIG_FILE, PRESETS_FILE
+
+# Serialises every command that loads, unloads or reconfigures the module, so
+# the worker thread and the UI thread never reload it concurrently.
+_backend_lock = threading.Lock()
 
 
 def detect_mbeq_plugin() -> Optional[str]:
@@ -86,7 +89,8 @@ def get_settings(state: EqualizerState) -> None:
     state.preamp = rawdata[3]
     state.preset = str(rawdata[4])
     state.status = int(rawdata[5])
-    state.persistence = int(rawdata[6])
+    # "Keep settings" is the login autostart unit; systemd is the source of truth.
+    state.persistence = int(autostart_enabled())
     state.ranges = rawdata[7:9]
     state.num_ladspa_controls = int(rawdata[9])
     state.ladspa_controls = [float(v) for v in rawdata[10:10 + state.num_ladspa_controls]]
@@ -103,19 +107,12 @@ def get_settings(state: EqualizerState) -> None:
 def initialize_current_output(state: EqualizerState) -> None:
     """Detect the currently running non-LADSPA sink and store it."""
     try:
-        # Check if LADSPA module is loaded and extract its master sink
-        result = _run(
-            "pactl list modules | grep -A 20 'module-ladspa-sink' | "
-            "grep 'sink_master=' | head -1"
-        )
-        if result.returncode == 0 and result.stdout.strip():
-            m = re.search(r'sink_master=(\S+)', result.stdout)
-            if m:
-                master = m.group(1)
-                state.last_selected_sink = master
-                state.current_active_sink = master
-                print(f"Init: detected master sink from equalizer: {master}")
-                return
+        master = eq_module_master()
+        if master:
+            state.last_selected_sink = master
+            state.current_active_sink = master
+            print(f"Init: detected master sink from equalizer: {master}")
+            return
 
         # No equalizer running; find currently RUNNING non-ladspa sink
         result = _run("pactl list sinks short | grep -v ladspa")
@@ -144,6 +141,27 @@ def initialize_current_output(state: EqualizerState) -> None:
         state.current_active_sink = None
 
 
+EQ_SINK = f'ladspa_output.{MBEQ_PLUGIN}.mbeq'
+
+
+def eq_module_master() -> Optional[str]:
+    """Return the master sink of the loaded equalizer module, or None if the
+    equalizer is not loaded."""
+    try:
+        result = _pactl('pactl list modules short')
+    except Exception:
+        return None
+    if result.returncode != 0:
+        return None
+    for line in result.stdout.splitlines():
+        parts = line.split('\t')
+        if len(parts) >= 3 and parts[1] == 'module-ladspa-sink' \
+                and f'sink_name={EQ_SINK}' in parts[2]:
+            m = re.search(r'sink_master=(\S+)', parts[2])
+            return m.group(1) if m else ''
+    return None
+
+
 def save_config(state: EqualizerState) -> None:
     """Write the current state to the equalizer config file without touching audio."""
     data = [
@@ -154,27 +172,35 @@ def save_config(state: EqualizerState) -> None:
         *(str(v) for v in state.ladspa_controls),
         *(str(v) for v in state.ladspa_inputs),
     ]
-    CONFIG_FILE.write_text('\n'.join(data) + '\n')
+    # Atomic replace: the CLI reads this file while we may be writing it.
+    tmp = CONFIG_FILE.with_name(CONFIG_FILE.name + '.tmp')
+    tmp.write_text('\n'.join(data) + '\n')
+    os.replace(tmp, CONFIG_FILE)
 
 
 def apply_settings(state: EqualizerState) -> None:
     """Save settings and apply them. Gain changes on a running equalizer are
     sent live, so playback is not interrupted."""
-    save_config(state)
+    with _backend_lock:
+        save_config(state)
 
-    if not state.status:
-        _run('pulseaudio-equalizer disable')
-        return
+        if not state.status:
+            _run('pulseaudio-equalizer disable')
+            return
 
-    cmd = 'pulseaudio-equalizer interface.applysettings'
-    if state.last_selected_sink and state.last_selected_sink != 'default':
-        cmd += f' {shlex.quote(state.last_selected_sink)}'
-    result = _run(cmd)
-    if result.returncode == 0:
+        # The sink argument is only used if the equalizer has to be loaded.
+        cmd = 'pulseaudio-equalizer interface.applysettings'
         if state.last_selected_sink and state.last_selected_sink != 'default':
-            state.current_active_sink = state.last_selected_sink
-    else:
-        print(f"Warning: applying settings failed: {result.stderr}")
+            cmd += f' {shlex.quote(state.last_selected_sink)}'
+        result = _run(cmd)
+        if result.returncode != 0:
+            print(f"Warning: applying settings failed: {result.stderr}")
+
+
+def reset_settings() -> None:
+    """Flatten the saved curve and the running equalizer."""
+    with _backend_lock:
+        _run('pulseaudio-equalizer interface.resetsettings')
 
 
 class AsyncApplier:
@@ -199,6 +225,11 @@ class AsyncApplier:
                 return
             self._running = True
         threading.Thread(target=self._work, daemon=True).start()
+
+    def cancel(self) -> None:
+        """Drop a queued (not yet started) apply."""
+        with self._lock:
+            self._pending = None
 
     def _work(self) -> None:
         while True:
@@ -292,9 +323,10 @@ def get_output_devices(state: EqualizerState) -> None:
 def switch_output(state: EqualizerState, sink_name: str) -> bool:
     """Switch the equalizer to *sink_name*. Returns True on success."""
     try:
-        result = _run(
-            f"pulseaudio-equalizer update-output {shlex.quote(sink_name)}"
-        )
+        with _backend_lock:
+            result = _run(
+                f"pulseaudio-equalizer update-output {shlex.quote(sink_name)}"
+            )
         if result.returncode == 0:
             state.current_active_sink = sink_name
             print(f"Successfully switched equalizer to: {sink_name}")

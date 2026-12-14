@@ -1,0 +1,8 @@
+# Keep CI's ruff check to real errors; newer ruff releases enable many
+# stylistic rules by default.
+[lint]
+select = ["E4", "E7", "E9", "F"]
+
+[lint.per-file-ignores]
+# gi.require_version() must run before importing from gi.repository.
+"pulseeq/equalizer.py" = ["E402"]

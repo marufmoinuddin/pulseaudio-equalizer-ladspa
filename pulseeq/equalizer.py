@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import sys
-
 import gi
 gi.check_version('3.30')
 gi.require_version('Gtk', '3.0')
@@ -14,14 +12,15 @@ from pulseeq.pulse import (
     initialize_current_output,
     AsyncApplier,
     save_config,
-    autostart_enabled,
+    reset_settings,
+    eq_module_master,
     set_autostart,
     find_running_sink,
     get_output_devices,
     switch_output,
 )
 from pulseeq.presets import load_preset, save_preset, remove_preset
-from pulseeq.constants import USER_PRESET_DIR, SYSTEM_PRESET_DIR
+from pulseeq.constants import USER_PRESET_DIR
 
 TEMPLATE_PATH = '/com/github/pulseaudio-equalizer-ladspa/Equalizer/ui/Equalizer.ui'
 
@@ -61,7 +60,6 @@ class Equalizer(Gtk.ApplicationWindow):
             cls._template_ready = True
 
         self._state = state
-        self.apply_event_source: int | None = None
         self._applier = AsyncApplier()
         self._bulk_update = False
         super().__init__(**kwargs)
@@ -147,7 +145,19 @@ class Equalizer(Gtk.ApplicationWindow):
         self._initialized = True
         self._updating_output = False
         self._sync_active_sink()
+        self._sync_enabled_state()
         self.show()
+
+    def _sync_enabled_state(self) -> None:
+        """Make the on/off switch match what is actually loaded."""
+        if self._state.current_active_sink is not None:
+            if not self._state.status:
+                self._state.status = 1
+                save_config(self._state)
+                self.lookup_action('eqenabled').set_state(GLib.Variant('b', True))
+        elif self._state.status:
+            # Saved as enabled but not loaded (e.g. autostart is off): load it.
+            self._applier.request(self._state)
 
     def _on_scale(self, widget: Gtk.Scale, index: int) -> None:
         self._state.ladspa_controls[index] = round(widget.get_value(), 1)
@@ -159,23 +169,8 @@ class Equalizer(Gtk.ApplicationWindow):
             f'<small>{self._state.ladspa_controls[index]:g}\ndB</small>'
         )
 
-        if self._bulk_update:
-            return
-
-        if self.apply_event_source is not None:
-            GLib.source_remove(self.apply_event_source)
-
-        self.apply_event_source = GLib.timeout_add(60, self._on_apply_event)
-
-    def _on_apply_event(self) -> bool:
-        self.apply_event_source = None
-        self._applier.request(self._state)
-        return False
-
-    def _cancel_pending_apply(self) -> None:
-        if self.apply_event_source is not None:
-            GLib.source_remove(self.apply_event_source)
-            self.apply_event_source = None
+        if not self._bulk_update:
+            self._applier.request(self._state)
 
     def on_presetsbox(self, widget: Gtk.ComboBoxText) -> None:
         preset = self.presetsbox.get_child().get_text()
@@ -199,7 +194,6 @@ class Equalizer(Gtk.ApplicationWindow):
             self._state.preset = preset
             self._state.clearpreset = 1
             self.presetsbox.get_child().set_text(preset)
-            self._cancel_pending_apply()
             self._applier.request(self._state)
             self.lookup_action('save').set_enabled(False)
         else:
@@ -225,12 +219,7 @@ class Equalizer(Gtk.ApplicationWindow):
         self._state.last_selected_sink = selected_sink
         print(f'Output device changed to: {self._state.profiles[selected_index]} [sink: {selected_sink}]')
 
-        if switch_output(self._state, selected_sink):
-            get_settings(self._state)
-            self.lookup_action('eqenabled').set_state(
-                GLib.Variant('b', self._state.status)
-            )
-            self._set_scales_from_state()
+        switch_output(self._state, selected_sink)
 
     def _set_scales_from_state(self) -> None:
         """Move all sliders to the state values without triggering an apply."""
@@ -260,58 +249,39 @@ class Equalizer(Gtk.ApplicationWindow):
         for profile in self._state.profiles:
             self.outputbox.append_text(profile)
 
-        selected_index = 0
         if self._state.num_profiles > 0:
-            # Restore previously selected device
-            if saved_sink:
-                for i, sink_name in enumerate(self._state.profile_sinks):
-                    if sink_name == saved_sink:
-                        selected_index = i
-                        break
-                else:
-                    print(f"Refresh: device '{saved_sink}' no longer available")
+            sinks = self._state.profile_sinks
+            selected_index = None
+            # Restore previously selected device, then the equalizer's
+            # current output, then whatever is RUNNING.
+            if saved_sink in sinks:
+                selected_index = sinks.index(saved_sink)
+            elif saved_sink:
+                print(f"Refresh: device '{saved_sink}' no longer available")
 
-            # Fallback to current_active_sink
-            if selected_index == 0 and self._state.current_active_sink:
-                for i, sink_name in enumerate(self._state.profile_sinks):
-                    if sink_name == self._state.current_active_sink:
-                        selected_index = i
-                        break
+            if selected_index is None and self._state.current_active_sink in sinks:
+                selected_index = sinks.index(self._state.current_active_sink)
+                self._state.last_selected_sink = self._state.current_active_sink
 
-            # Last resort: find RUNNING device
-            if selected_index == 0:
-                running = find_running_sink(self._state.profile_sinks)
+            if selected_index is None:
+                running = find_running_sink(sinks)
                 if running:
-                    selected_index = self._state.profile_sinks.index(running)
+                    selected_index = sinks.index(running)
                     self._state.last_selected_sink = running
 
-            self.outputbox.set_active(selected_index)
+            self.outputbox.set_active(selected_index or 0)
 
         self.outputbox.handler_unblock_by_func(self.on_outputbox)
         self._updating_output = False
 
     def _sync_active_sink(self) -> None:
         """Sync state.current_active_sink with what the LADSPA module is using."""
-        import subprocess, re
-        try:
-            result = subprocess.run(
-                "pactl list modules | grep -A 20 'module-ladspa-sink' | grep 'sink_master=' | head -1",
-                shell=True, capture_output=True, text=True, timeout=10,
-            )
-            if result.returncode == 0 and result.stdout.strip():
-                m = re.search(r'sink_master=(\S+)', result.stdout)
-                if m:
-                    self._state.current_active_sink = m.group(1)
-                    return
-        except Exception:
-            pass
-        self._state.current_active_sink = None
+        self._state.current_active_sink = eq_module_master()
 
     def on_resetsettings(self, action: Gio.SimpleAction | None = None,
                          param: object = None) -> None:
-        import subprocess
-        subprocess.run('pulseaudio-equalizer interface.resetsettings',
-                       shell=True, timeout=10)
+        self._applier.cancel()
+        reset_settings()
         get_settings(self._state)
 
         self.lookup_action('eqenabled').set_state(
@@ -320,7 +290,6 @@ class Equalizer(Gtk.ApplicationWindow):
         Gio.Application.get_default().lookup_action('keepsettings').set_state(
             GLib.Variant('b', self._state.persistence)
         )
-        self._cancel_pending_apply()
         self.presetsbox.get_child().set_text(self._state.preset)
         self._set_scales_from_state()
 
@@ -348,7 +317,6 @@ class Equalizer(Gtk.ApplicationWindow):
 
     def _on_eqenabled(self, action: Gio.SimpleAction, state: GLib.Variant) -> None:
         self._state.status = int(state.get_boolean())
-        self._cancel_pending_apply()
         self._applier.request(self._state)
         action.set_state(state)
 
@@ -384,7 +352,6 @@ class Application(Gtk.Application):
     def do_startup(self) -> None:
         Gtk.Application.do_startup(self)
         get_settings(self._state)
-        self._state.persistence = int(autostart_enabled())
 
         self._window = Equalizer(state=self._state, application=self)
 

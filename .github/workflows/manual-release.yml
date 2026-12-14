@@ -11,11 +11,6 @@ on:
         description: 'Package version (e.g., 4.0.2)'
         required: true
         type: string
-      upstream_version:
-        description: 'Upstream source version'
-        required: true
-        default: '3.0.2'
-        type: string
       create_draft:
         description: 'Create as draft release'
         required: false
@@ -45,8 +40,6 @@ jobs:
       run: |
         cp pulseaudio-equalizer-ladspa.spec custom-build.spec
         sed -i "s/^Version:.*/Version:        ${{ inputs.package_version }}/" custom-build.spec
-        sed -i "s|archive/v.*\.tar\.gz|archive/v${{ inputs.upstream_version }}.tar.gz|" custom-build.spec
-        sed -i "s/%autosetup -n pulseaudio-equalizer-ladspa-.*/%autosetup -n equalizer-${{ inputs.upstream_version }}/" custom-build.spec
         DATE=$(date '+%a %b %d %Y')
         sed -i "/^%changelog/a\\
         * $DATE GitHub Actions <actions@github.com> - ${{ inputs.package_version }}-1\\
@@ -55,8 +48,8 @@ jobs:
 
     - name: Download source
       run: |
-        git archive --format=tar.gz --prefix=pulseaudio-equalizer-ladspa-${{ inputs.upstream_version }}-pipewire/ HEAD \
-          -o "$HOME/rpmbuild/SOURCES/pulseaudio-equalizer-ladspa-${{ inputs.upstream_version }}.tar.gz"
+        git archive --format=tar.gz --prefix=pulseaudio-equalizer-ladspa-${{ inputs.package_version }}-pipewire/ HEAD \
+          -o "$HOME/rpmbuild/SOURCES/pulseaudio-equalizer-ladspa-${{ inputs.package_version }}.tar.gz"
 
     - name: Build RPM
       run: |
@@ -85,14 +78,12 @@ jobs:
         name: rpm-packages-${{ inputs.release_tag }}
         path: rpms/
 
-    - name: Install runtime deps
+    - name: Install RPM with its dependencies
       run: |
-        dnf update -y
-        dnf install -y glib2 gtk3 python3 python3-gobject ladspa-swh-plugins
+        dnf install -y ./rpms/*.noarch.rpm
 
     - name: Test RPM
       run: |
-        rpm -i rpms/*.noarch.rpm
         rpm -ql pulseaudio-equalizer-ladspa
 
   create-release:
@@ -119,7 +110,6 @@ jobs:
         # PulseAudio Equalizer LADSPA ${{ inputs.release_tag }}
 
         Package Version: ${{ inputs.package_version }}
-        Upstream Version: ${{ inputs.upstream_version }}
         Build Date: $(date -u)
 
         ## Installation

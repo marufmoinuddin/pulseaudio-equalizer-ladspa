@@ -7,6 +7,10 @@ on:
       - '**.spec'
       - '**.sh'
       - '**.py'
+      - '**.in'
+      - '**/meson.build'
+      - 'data/**'
+      - 'ruff.toml'
       - '.github/workflows/**'
   pull_request:
     branches: [main]
