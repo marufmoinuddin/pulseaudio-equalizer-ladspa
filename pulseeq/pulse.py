@@ -213,6 +213,31 @@ class AsyncApplier:
                 print(f"Error applying settings: {e}")
 
 
+AUTOSTART_UNIT = 'pulseaudio-equalizer.service'
+
+
+def autostart_enabled() -> bool:
+    """True if the systemd user unit that loads the equalizer at login is enabled."""
+    try:
+        return _pactl(f'systemctl --user is-enabled {AUTOSTART_UNIT}', timeout=5).returncode == 0
+    except Exception:
+        return False
+
+
+def set_autostart(enabled: bool) -> bool:
+    """Enable/disable the login unit. Deliberately without --now/stop so the
+    currently running equalizer (and audio) is left alone."""
+    action = 'enable' if enabled else 'disable'
+    try:
+        result = _pactl(f'systemctl --user {action} {AUTOSTART_UNIT}', timeout=15)
+    except Exception as e:
+        print(f"Error changing autostart: {e}")
+        return False
+    if result.returncode != 0:
+        print(f"Error changing autostart: {result.stderr.strip()}")
+    return result.returncode == 0
+
+
 def find_running_sink(sinks: list[str]) -> Optional[str]:
     """Return the first RUNNING non-LADSPA sink that is in *sinks*."""
     try:

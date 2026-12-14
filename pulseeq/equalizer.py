@@ -14,6 +14,8 @@ from pulseeq.pulse import (
     initialize_current_output,
     AsyncApplier,
     save_config,
+    autostart_enabled,
+    set_autostart,
     find_running_sink,
     get_output_devices,
     switch_output,
@@ -382,6 +384,7 @@ class Application(Gtk.Application):
     def do_startup(self) -> None:
         Gtk.Application.do_startup(self)
         get_settings(self._state)
+        self._state.persistence = int(autostart_enabled())
 
         self._window = Equalizer(state=self._state, application=self)
 
@@ -405,7 +408,10 @@ class Application(Gtk.Application):
         self._window.present()
 
     def _on_keepsettings(self, action: Gio.SimpleAction, state: GLib.Variant) -> None:
-        self._state.persistence = int(state.get_boolean())
+        wanted = state.get_boolean()
+        if not set_autostart(wanted):
+            return
+        self._state.persistence = int(wanted)
         save_config(self._state)
         action.set_state(state)
 

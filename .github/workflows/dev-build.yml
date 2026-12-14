@@ -14,7 +14,11 @@ jobs:
     steps:
     - uses: actions/checkout@v4
 
-    - uses: ./.github/actions/setup-build
+    - name: Install build tools
+      run: |
+        dnf install -y rpm-build rpmdevtools git meson ninja-build gcc glib2-devel gtk3-devel python3-devel wget
+        rpmdev-setuptree
+        git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
     - name: Extract build info
       id: build_info
@@ -36,9 +40,8 @@ jobs:
 
     - name: Download source
       run: |
-        cd /github/home/rpmbuild/SOURCES/
-        wget "https://github.com/pulseaudio-equalizer-ladspa/equalizer/archive/v${{ steps.build_info.outputs.VERSION }}.tar.gz" \
-             -O "pulseaudio-equalizer-ladspa-${{ steps.build_info.outputs.VERSION }}.tar.gz"
+        git archive --format=tar.gz --prefix=pulseaudio-equalizer-ladspa-${{ steps.build_info.outputs.VERSION }}-pipewire/ HEAD \
+          -o "$HOME/rpmbuild/SOURCES/pulseaudio-equalizer-ladspa-${{ steps.build_info.outputs.VERSION }}.tar.gz"
 
     - name: Build development RPM
       run: |

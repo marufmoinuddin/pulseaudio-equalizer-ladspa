@@ -7,7 +7,7 @@
         <attribute name="action">app.resetsettings</attribute>
       </item>
       <item>
-        <attribute name="label" translatable="yes">Keep Settings</attribute>
+        <attribute name="label" translatable="yes">Start at login</attribute>
         <attribute name="action">app.keepsettings</attribute>
       </item>
       <item>
