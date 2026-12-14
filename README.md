@@ -1,139 +1,157 @@
-# PulseAudio Equalizer LADSPA - PipeWire Compatible
+# PulseAudio Equalizer LADSPA — PipeWire edition
 
-**A 15-band equalizer for PulseAudio/PipeWire with enhanced PipeWire compatibility**
+A 15-band graphic equalizer for **PipeWire** (via `pipewire-pulse`) and
+**PulseAudio**, built on the SWH **MBEQ** LADSPA plugin with a GTK3 interface.
 
-This repository contains a PipeWire-optimized version of the PulseAudio Equalizer LADSPA with improved output device persistence and enhanced compatibility.
+Changes are applied **live**: moving a slider, loading a preset or resetting
+updates the running filter in place, so music and videos keep playing without
+a pause.
 
-## 🎵 Features
+## Features
 
-- **15-band graphic equalizer** with real-time audio processing
-- **PipeWire compatibility** with enhanced output device switching
-- **GTK3 interface** built with PyGObject
-- **26+ built-in audio presets** (Rock, Classical, Bass Boost, etc.)
-- **Persistent output selection** - maintains HDMI/Bluetooth selection
-- **Desktop integration** with application launcher
+- **15-band equalizer** (50 Hz – 20 kHz, −70 to +30 dB per band)
+- **Live changes without interrupting playback** on PipeWire
+- **26 built-in presets** (Rock, Classical, Bass Boost, Headphones, …) plus your own
+- **Output device selection** — keeps your HDMI / Bluetooth / USB choice
+- **Start at login** via a systemd user service, restoring your saved curve
+- **Command-line control** for scripts and key bindings
+- Packages for **Arch Linux**, **Fedora** and **Debian/Ubuntu**
 
-## 📦 Package Information
+## Install
 
-- **Version**: 2.8.1-pipewire
-- **Architecture**: noarch (Python/shell scripts)
-- **License**: GPL-3.0-or-later
-- **Compatible with**: PulseAudio and PipeWire (with PulseAudio compatibility)
-
-## 🚀 Quick Install
+Clone the repository first:
 
 ```bash
-# Clone the repository
-git clone https://github.com/marufmoinuddin/pulseaudio-equalizer-ladspa-fedora.git
-cd pulseaudio-equalizer-ladspa-fedora
+git clone https://github.com/marufmoinuddin/pulseaudio-equalizer-ladspa.git
+cd pulseaudio-equalizer-ladspa
+```
 
-# Build the RPM package
-chmod +x build-fedora-rpm.sh
+### Arch Linux / CachyOS / Manjaro
+
+```bash
+makepkg -sfi
+```
+
+The package version is taken from git (`r<commits>.g<hash>`).
+
+### Fedora
+
+```bash
 ./build-fedora-rpm.sh
+sudo dnf install ~/rpmbuild/RPMS/noarch/pulseaudio-equalizer-ladspa-*.rpm
+```
 
-# Install the package
-sudo dnf install ~/rpmbuild/RPMS/noarch/pulseaudio-equalizer-ladspa-2.8.1-1.pipewire.*.rpm
+### Debian 12/13, Ubuntu 22.04 – 26.04
 
-# Enable auto-start (optional)
-pulseaudio-equalizer-autostart enable
+```bash
+./build-ubuntu-deb.sh
+sudo apt install ./dist/deb/pulseaudio-equalizer-ladspa_*.deb
+```
 
-# Run the application
+The script installs its own build dependencies and prints the exact `.deb`
+path at the end. Run `./build-ubuntu-deb.sh --help` for options.
+
+### From source (any distro)
+
+```bash
+meson setup build --prefix=/usr
+ninja -C build
+sudo ninja -C build install
+```
+
+## Usage
+
+Start **PulseAudio Equalizer** from your application menu, or run:
+
+```bash
 pulseaudio-equalizer-gtk
 ```
 
-## 🚀 Auto-Start Setup
+- **Sliders** — changes are heard immediately while you drag.
+- **Preset box** — pick a preset, or type a new name and save the current curve
+  as a user preset (stored in `~/.config/pulse/presets/`).
+- **Switch** in the header bar — turns the equalizer on or off.
+- **Output list** — choose which device the equalizer plays to; the refresh
+  button rescans devices and keeps your current choice.
+- **Menu → Reset to defaults** — flattens all bands.
+- **Menu → Start at login** — enables or disables the login service.
 
-To automatically load the equalizer on login:
+### How live changes work
+
+On PipeWire, the equalizer sink is a filter node whose band gains are
+runtime parameters. The app sets them with `pw-cli set-param`, so the sink is
+never unloaded and playing streams are never moved. Only **switching the
+output device** reloads the equalizer, because the module's output has to
+change.
+
+On a native PulseAudio server (no `pw-cli`), changes fall back to reloading
+the module, which causes a short gap in audio.
+
+## Command line
 
 ```bash
-# Enable auto-start
-pulseaudio-equalizer-autostart enable
+pulseaudio-equalizer enable                 # load the equalizer with your saved curve
+pulseaudio-equalizer disable                # unload it and return to the device it was on
+pulseaudio-equalizer toggle                 # enable/disable
+pulseaudio-equalizer status                 # default sink, sinks and loaded modules
+pulseaudio-equalizer set-controls 3,2,1,0,0,0,0,0,0,0,0,0,0,1,2   # 15 gains in dB, live
+pulseaudio-equalizer update-output <sink>   # move the equalizer to another output
+pulseaudio-equalizer debug                  # server and module information
+```
 
-# Disable auto-start
+Sink names come from `pactl list sinks short`. `set-controls` changes the
+running equalizer only; the GUI saves the curve to the config file.
+
+## Start at login
+
+```bash
+pulseaudio-equalizer-autostart enable    # load the equalizer at every login
 pulseaudio-equalizer-autostart disable
-
-# Check status
 pulseaudio-equalizer-autostart status
 ```
 
-The **Start at login** item in the GUI menu toggles the same setting. It
-never stops or reloads the running equalizer.
+This enables the `pulseaudio-equalizer.service` systemd user unit, which runs
+after `pipewire-pulse`, loads your saved curve and makes the equalizer the
+default sink. The **Start at login** menu item toggles the same unit; it never
+stops or reloads the running equalizer.
 
-When auto-start is enabled, the LADSPA equalizer will:
-- Automatically load when you log in
-- Be set as the default audio sink
-- Persist across reboots
-- Work with PipeWire-Pulse seamlessly
+## Dependencies
 
-## 📋 Dependencies
+| | Arch | Fedora | Debian / Ubuntu |
+|---|---|---|---|
+| LADSPA MBEQ plugin | `swh-plugins` | `ladspa-swh-plugins` | `swh-plugins` |
+| Live updates (`pw-cli`, `pw-dump`) | `pipewire` | `pipewire-utils` | `pipewire-bin` |
+| PulseAudio API (`pactl`) | `libpulse` | `pipewire-pulseaudio` | `pipewire-pulse` or `pulseaudio` |
+| GUI | `gtk3`, `python-gobject` | `gtk3`, `python3-gobject` | `gir1.2-gtk-3.0`, `python3-gi` |
 
-### Runtime Requirements
-- `bash` - Shell scripting
-- `glib2` - GLib library
-- `gtk3` - GTK3 GUI toolkit
-- `pipewire-pulseaudio` - PipeWire with PulseAudio compatibility
-- `pipewire-utils` - `pw-cli`/`pw-dump`, used to change EQ gains live
-- `python3` - Python 3 interpreter
-- `python3-gobject` - Python GObject bindings
-- `ladspa-swh-plugins` - SWH LADSPA plugins collection
+Build: `meson` (≥ 0.63), `ninja`, `glib2` (for `glib-compile-resources`), Python 3.
 
-### Build Dependencies  
-- `meson >= 0.63.0` - Build system
-- `ninja-build` - Ninja build tool
-- `python3-devel` - Python development headers
+## Files
 
-## 🎚️ Live EQ changes
+| Path | Contents |
+|---|---|
+| `/usr/bin/pulseaudio-equalizer` | Command-line backend |
+| `/usr/bin/pulseaudio-equalizer-gtk` | GTK application |
+| `/usr/bin/pulseaudio-equalizer-autostart` | Login service helper |
+| `/usr/lib/systemd/user/pulseaudio-equalizer.service` | Login service |
+| `/usr/share/pulseaudio-equalizer-ladspa/presets/` | Built-in presets |
+| `/usr/lib/python3*/site-packages/pulseeq/` | Python modules |
+| `~/.config/pulse/equalizerrc` | Your current curve and settings |
+| `~/.config/pulse/presets/` | Your saved presets |
 
-Moving a slider, loading a preset or resetting changes the band gains of the
-running PipeWire filter node in place, so playback is never paused. From the
-command line:
+## Troubleshooting
 
-```bash
-pulseaudio-equalizer set-controls 3,2,1,0,0,0,0,0,0,0,0,0,0,1,2   # 15 gains in dB
-```
+- **No sound after enabling** — check the default sink is
+  `ladspa_output.mbeq_*.mbeq` with `pulseaudio-equalizer status`, and that the
+  equalizer's output is the device you expect.
+- **Changes cause a short gap** — `pw-cli` is missing or the server is native
+  PulseAudio; install the live-update package from the table above.
+- **"no MBEQ LADSPA plugin found"** — install the SWH plugins package.
+- **Check PipeWire is running** — `systemctl --user status pipewire pipewire-pulse`.
+- **Logs** — run `pulseaudio-equalizer-gtk` from a terminal to see its output.
+- Don't run the equalizer as root; it must run in your user session.
 
-Only switching the output device reloads the equalizer. On a native
-PulseAudio server (no `pw-cli`) every change falls back to a module reload.
+## Credits and license
 
-## ✨ Recent Improvements (v2.8.1)
-
-- **Fixed refresh output sources button** - now persists current selection instead of resetting to laptop
-- **Enhanced device persistence** - maintains HDMI and Bluetooth output selection
-- **Improved PipeWire compatibility** - better detection of running audio devices
-- **Better fallback handling** - smart device selection when devices are disconnected
-- **Comprehensive code optimization** and bug fixes
-
-## 🎯 Package Contents
-
-After installation:
-- `/usr/bin/pulseaudio-equalizer` - Command-line interface
-- `/usr/bin/pulseaudio-equalizer-gtk` - GTK GUI application  
-- `/usr/share/applications/` - Desktop application entry
-- `/usr/share/pulseaudio-equalizer-ladspa/presets/` - Audio presets
-- `/usr/lib/python3.*/site-packages/pulseeq/` - Python modules
-
-## 🐛 Troubleshooting
-
-**Build Issues:**
-- Ensure all BuildRequires packages are installed: `sudo dnf builddep pulseaudio-equalizer-ladspa.spec`
-
-**Runtime Issues:**
-- Verify PipeWire is running: `systemctl --user status pipewire pipewire-pulse`
-- Check SWH plugins are installed: `dnf list ladspa-swh-plugins`
-- Don't run the equalizer as root
-
-**Output Device Issues:**
-- Use the refresh button to update device list
-- The equalizer now properly persists HDMI/Bluetooth selections
-
-## 🤝 Contributing
-
-For upstream issues with the equalizer itself, visit the [original project](https://github.com/pulseaudio-equalizer-ladspa/equalizer).
-
-## 📜 License
-
-GPL-3.0-or-later (same as upstream project)
-
----
-
-**PipeWire-optimized version - Enhanced for modern Linux audio systems**
+Based on the [pulseaudio-equalizer-ladspa](https://github.com/pulseaudio-equalizer-ladspa/equalizer)
+project. Licensed under GPL-3.0-or-later.
